@@ -22,12 +22,7 @@
     .status.err { background: #991b1b; color: #fee2e2; }
     .start-btn { display: none; width: 100%; padding: 14px; border: 0; border-radius: 12px;
       background: #005dab; color: #fff; font-size: 16px; font-weight: 700; cursor: pointer; }
-    .manual { background: #1e293b; border-radius: 14px; padding: 14px; }
-    .manual label { display: block; font-size: 13px; color: #cbd5e1; margin-bottom: 8px; }
-    .manual .row { display: flex; gap: 8px; }
-    .manual input { flex: 1; min-width: 0; padding: 12px; border-radius: 10px; border: 1px solid #475569;
       background: #0f172a; color: #fff; font-size: 16px; }
-    .manual button { padding: 12px 18px; border: 0; border-radius: 10px; background: #005dab; color: #fff;
       font-size: 16px; font-weight: 700; cursor: pointer; }
     .hint { font-size: 12px; color: #94a3b8; text-align: center; }
   </style>
@@ -42,14 +37,6 @@
     <div id="reader"></div>
     <div id="status" class="status">Starting camera...</div>
     <button id="startBtn" class="start-btn" type="button">Tap to start camera</button>
-
-    <div class="manual">
-      <label for="manualInput">Camera not working? Type the Asset Tag or Serial Number instead:</label>
-      <div class="row">
-        <input id="manualInput" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="64">
-        <button id="manualBtn" type="button">Go</button>
-      </div>
-    </div>
 
     <p class="hint">Hold the barcode inside the box. When it is read, you will be taken back to the lookup automatically.</p>
   </div>
@@ -118,7 +105,7 @@
 
     function startCamera() {
       if (typeof Html5Qrcode === 'undefined') {
-        setStatus('Scanner library did not load. Check your connection, or use the typed entry below.', 'err');
+        setStatus('Scanner library did not load. Check your connection, or go back and type the Asset Tag in the app.', 'err');
         return;
       }
       startBtn.style.display = 'none';
@@ -155,16 +142,6 @@
     }
 
     startBtn.addEventListener('click', startCamera);
-
-    document.getElementById('manualBtn').addEventListener('click', function () {
-      sendToApp(document.getElementById('manualInput').value);
-    });
-    document.getElementById('manualInput').addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        sendToApp(this.value);
-      }
-    });
 
     window.addEventListener('load', startCamera);
   </script>
