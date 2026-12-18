@@ -89,6 +89,28 @@
     var codes = [];            // audit list, oldest first
     var lastSeen = '';
     var lastSeenAt = 0;
+    /* Cart roster (asset tags + serials) handed over by the app, so each scan can be marked
+       "in cart" or "check this one" on the spot. Only a hint - the app re-checks everything at Done. */
+    var rosterSet = {};
+    var rosterCount = 0;
+    String(params.get('roster') || '').split(',').forEach(function (c) {
+      c = c.trim().toUpperCase();
+      if (c && CODE_PATTERN.test(c)) { rosterSet[c] = true; rosterCount++; }
+    });
+    var HAS_ROSTER = rosterCount > 0;
+
+    /* Misread protection: only accept a code after the camera has read the same value twice in a row. */
+    var CONFIRM_READS = 2, CONFIRM_GAP_MS = 900;
+    var pendCode = '', pendCount = 0, pendTime = 0;
+    function confirmed(code) {
+      var now = Date.now();
+      if (code === pendCode && now - pendTime <= CONFIRM_GAP_MS) pendCount++;
+      else { pendCode = code; pendCount = 1; }
+      pendTime = now;
+      return pendCount >= CONFIRM_READS;
+    }
+    function inCart(code) { return !!rosterSet[String(code).toUpperCase()]; }
+
     var STORE_KEY = 'jisd_hosted_audit_' + auditPath;
 
     function setStatus(text, kind) {
@@ -132,7 +154,10 @@
 
     /* ---------------- audit list ---------------- */
     function renderList() {
-      document.getElementById('countLine').textContent = 'Scanned: ' + codes.length;
+      var checkN = 0;
+      if (HAS_ROSTER) codes.forEach(function (c) { if (!inCart(c)) checkN++; });
+      document.getElementById('countLine').textContent = 'Scanned: ' + codes.length +
+        (HAS_ROSTER ? '  \u2022  In cart: ' + (codes.length - checkN) + '  \u2022  Check: ' + checkN : '');
       document.getElementById('doneBtn').disabled = codes.length === 0;
       var list = document.getElementById('codeList');
       list.innerHTML = '';
@@ -149,6 +174,11 @@
           row.className = 'code-row';
           var label = document.createElement('span');
           label.textContent = code;
+          if (HAS_ROSTER) {
+            var ok = inCart(code);
+            label.textContent = code + (ok ? '  \u2713 in cart' : '  \u26a0 check');
+            label.style.color = ok ? '#86efac' : '#fcd34d';
+          }
           var rm = document.createElement('button');
           rm.type = 'button';
           rm.className = 'code-remove';
@@ -168,6 +198,7 @@
 
     function onAuditDetected(decodedText) {
       var code = cleanCode(decodedText);
+      if (!confirmed(code)) return;
       var now = Date.now();
       if (code === lastSeen && now - lastSeenAt < 2500) return;   // same barcode still in view
       lastSeen = code;
@@ -191,15 +222,17 @@
       codes.push(code);
       saveCodes();
       flash('detected');
-      setStatus('Added: ' + code, 'ok');
+      if (HAS_ROSTER && !inCart(code)) setStatus('Check: ' + code + ' is not on this cart (possible misread)', 'warn');
+      else setStatus('Added: ' + code + (HAS_ROSTER ? ' \u2713 in cart' : ''), 'ok');
       renderList();
     }
 
     /* ---------------- single-scan mode ---------------- */
     function onSingleDetected(decodedText) {
       if (finished) return;
-      finished = true;
       var cleaned = cleanCode(decodedText);
+      if (!confirmed(cleaned)) return;
+      finished = true;
       readerEl.className = 'detected';
       setStatus('Detected: ' + cleaned, 'ok');
       if (scanner) {
