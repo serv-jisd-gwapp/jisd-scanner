@@ -6,31 +6,47 @@
   <title>Scan Chromebook Barcode</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body { height: 100%; background: #0f172a; color: #fff;
+    html, body { min-height: 100%; background: #0f172a; color: #fff;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-    .shell { max-width: 520px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; padding: 16px; gap: 14px; }
+    .shell { max-width: 520px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column; padding: 16px; gap: 12px; }
     .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
     .top h1 { font-size: 18px; font-weight: 700; }
     .cancel { color: #fff; text-decoration: none; background: #1e293b; border: 1px solid #475569;
-      padding: 8px 16px; border-radius: 999px; font-size: 14px; font-weight: 600; }
+      padding: 8px 16px; border-radius: 999px; font-size: 14px; font-weight: 600; white-space: nowrap; }
     #reader { width: 100%; min-height: 260px; background: #000; border-radius: 14px; overflow: hidden;
       border: 3px solid #475569; transition: border-color .15s; }
+    body.audit #reader { min-height: 200px; }
     #reader.detected { border-color: #22c55e; }
+    #reader.dup { border-color: #f59e0b; }
     #reader video { object-fit: cover; }
     .status { text-align: center; font-size: 15px; font-weight: 600; padding: 10px 14px; border-radius: 12px; background: #1e293b; }
     .status.ok { background: #166534; color: #dcfce7; }
+    .status.warn { background: #92400e; color: #fef3c7; }
     .status.err { background: #991b1b; color: #fee2e2; }
     .start-btn { display: none; width: 100%; padding: 14px; border: 0; border-radius: 12px;
       background: #005dab; color: #fff; font-size: 16px; font-weight: 700; cursor: pointer; }
-      background: #0f172a; color: #fff; font-size: 16px; }
-      font-size: 16px; font-weight: 700; cursor: pointer; }
     .hint { font-size: 12px; color: #94a3b8; text-align: center; }
+
+    /* audit-only */
+    #auditPanel { display: none; flex-direction: column; gap: 10px; }
+    body.audit #auditPanel { display: flex; }
+    .count-line { font-size: 14px; font-weight: 700; color: #cbd5e1; }
+    #codeList { background: #1e293b; border-radius: 12px; max-height: 190px; overflow-y: auto; }
+    .code-empty { padding: 16px; text-align: center; color: #94a3b8; font-size: 14px; }
+    .code-row { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 9px 12px; border-bottom: 1px solid #334155; font-size: 15px; font-weight: 600; }
+    .code-row:last-child { border-bottom: 0; }
+    .code-row span { word-break: break-all; }
+    .code-remove { background: none; border: 0; color: #94a3b8; font-size: 22px; line-height: 1; padding: 2px 8px; cursor: pointer; }
+    .done-btn { width: 100%; padding: 15px; border: 0; border-radius: 12px; background: #22c55e; color: #052e16;
+      font-size: 17px; font-weight: 800; cursor: pointer; }
+    .done-btn:disabled { background: #334155; color: #94a3b8; cursor: default; }
   </style>
 </head>
 <body>
   <div class="shell">
     <div class="top">
-      <h1>Scan Chromebook Barcode</h1>
+      <h1 id="title">Scan Chromebook Barcode</h1>
       <a id="cancelLink" class="cancel" href="#">Cancel</a>
     </div>
 
@@ -38,7 +54,13 @@
     <div id="status" class="status">Starting camera...</div>
     <button id="startBtn" class="start-btn" type="button">Tap to start camera</button>
 
-    <p class="hint">Hold the barcode inside the box. When it is read, you will be taken back to the lookup automatically.</p>
+    <div id="auditPanel">
+      <div id="countLine" class="count-line">Scanned: 0</div>
+      <div id="codeList"></div>
+      <button id="doneBtn" class="done-btn" type="button" disabled>Done &mdash; see results</button>
+    </div>
+
+    <p id="hint" class="hint">Hold the barcode inside the box. When it is read, you will be taken back to the lookup automatically.</p>
   </div>
 
   <script src="html5-qrcode.min.js"></script>
@@ -50,23 +72,39 @@
 
     // Same rule the app applies on its side: letters, numbers, dot, underscore, dash.
     var CODE_PATTERN = /^[A-Za-z0-9._\-]{3,64}$/;
+    var MAX_CODES = 300;
+
+    var params = new URLSearchParams(window.location.search);
+    var AUDIT_MODE = params.get('mode') === 'audit';
+    // The cart path is only passed back to the app (which re-checks it). It is never shown as HTML.
+    var auditPath = String(params.get('audit') || '').replace(/[\u0000-\u001f]/g, '').substring(0, 300);
+    var auditName = String(params.get('name') || '').replace(/[\u0000-\u001f]/g, '').substring(0, 60);
+    if (AUDIT_MODE && auditPath.charAt(0) !== '/') AUDIT_MODE = false;
 
     var statusEl = document.getElementById('status');
     var readerEl = document.getElementById('reader');
     var startBtn = document.getElementById('startBtn');
     var scanner = null;
     var finished = false;
-
-    document.getElementById('cancelLink').href = APP_URL;
+    var codes = [];            // audit list, oldest first
+    var lastSeen = '';
+    var lastSeenAt = 0;
+    var STORE_KEY = 'jisd_hosted_audit_' + auditPath;
 
     function setStatus(text, kind) {
       statusEl.textContent = text;
       statusEl.className = 'status' + (kind ? ' ' + kind : '');
     }
 
-    // The ONLY place this page ever navigates: back to APP_URL with a validated code.
+    function cleanCode(raw) {
+      return String(raw || '').replace(/[\r\n\t]+/g, '').trim();
+    }
+
+    /* ------------------------------------------------------------------
+       The ONLY places this page ever navigates away: back to APP_URL.
+       ------------------------------------------------------------------ */
     function sendToApp(rawCode) {
-      var code = String(rawCode || '').replace(/[\r\n\t]+/g, '').trim();
+      var code = cleanCode(rawCode);
       if (!CODE_PATTERN.test(code)) {
         setStatus('That code was not recognized (' + code.substring(0, 30) + '). Try again.', 'err');
         finished = false;
@@ -76,10 +114,92 @@
       return true;
     }
 
-    function onDetected(decodedText) {
+    function auditReturnUrl(finish) {
+      var url = APP_URL + '?audit=' + encodeURIComponent(auditPath);
+      if (!finish) url += '&finish=0';
+      if (codes.length > 0) url += '&codes=' + encodeURIComponent(codes.join(','));
+      return url;
+    }
+
+    function saveCodes() {
+      try { sessionStorage.setItem(STORE_KEY, JSON.stringify(codes)); } catch (e) {}
+    }
+
+    function flash(cls) {
+      readerEl.className = cls;
+      setTimeout(function () { readerEl.className = ''; }, 700);
+    }
+
+    /* ---------------- audit list ---------------- */
+    function renderList() {
+      document.getElementById('countLine').textContent = 'Scanned: ' + codes.length;
+      document.getElementById('doneBtn').disabled = codes.length === 0;
+      var list = document.getElementById('codeList');
+      list.innerHTML = '';
+      if (codes.length === 0) {
+        var empty = document.createElement('div');
+        empty.className = 'code-empty';
+        empty.textContent = 'Scan each Chromebook in the cart.';
+        list.appendChild(empty);
+        return;
+      }
+      for (var i = codes.length - 1; i >= 0; i--) {
+        (function (code) {
+          var row = document.createElement('div');
+          row.className = 'code-row';
+          var label = document.createElement('span');
+          label.textContent = code;
+          var rm = document.createElement('button');
+          rm.type = 'button';
+          rm.className = 'code-remove';
+          rm.setAttribute('aria-label', 'Remove ' + code);
+          rm.textContent = '\u00d7';
+          rm.onclick = function () {
+            codes = codes.filter(function (c) { return c.toUpperCase() !== code.toUpperCase(); });
+            saveCodes();
+            renderList();
+          };
+          row.appendChild(label);
+          row.appendChild(rm);
+          list.appendChild(row);
+        })(codes[i]);
+      }
+    }
+
+    function onAuditDetected(decodedText) {
+      var code = cleanCode(decodedText);
+      var now = Date.now();
+      if (code === lastSeen && now - lastSeenAt < 2500) return;   // same barcode still in view
+      lastSeen = code;
+      lastSeenAt = now;
+
+      if (!CODE_PATTERN.test(code)) {
+        setStatus('Not a Chromebook tag: ' + code.substring(0, 30), 'err');
+        return;
+      }
+      for (var i = 0; i < codes.length; i++) {
+        if (codes[i].toUpperCase() === code.toUpperCase()) {
+          flash('dup');
+          setStatus('Already scanned: ' + code, 'warn');
+          return;
+        }
+      }
+      if (codes.length >= MAX_CODES) {
+        setStatus('List is full (' + MAX_CODES + '). Tap Done.', 'err');
+        return;
+      }
+      codes.push(code);
+      saveCodes();
+      flash('detected');
+      setStatus('Added: ' + code, 'ok');
+      renderList();
+    }
+
+    /* ---------------- single-scan mode ---------------- */
+    function onSingleDetected(decodedText) {
       if (finished) return;
       finished = true;
-      var cleaned = String(decodedText || '').replace(/[\r\n\t]+/g, '').trim();
+      var cleaned = cleanCode(decodedText);
       readerEl.className = 'detected';
       setStatus('Detected: ' + cleaned, 'ok');
       if (scanner) {
@@ -105,7 +225,7 @@
 
     function startCamera() {
       if (typeof Html5Qrcode === 'undefined') {
-        setStatus('Scanner library did not load. Check your connection, or go back and type the Asset Tag in the app.', 'err');
+        setStatus('Scanner library did not load. Check your connection and try again.', 'err');
         return;
       }
       startBtn.style.display = 'none';
@@ -130,9 +250,9 @@
         experimentalFeatures: { useBarCodeDetectorIfSupported: true }
       };
 
-      scanner.start({ facingMode: 'environment' }, cfg, onDetected, function () {})
+      scanner.start({ facingMode: 'environment' }, cfg, AUDIT_MODE ? onAuditDetected : onSingleDetected, function () {})
         .then(function () {
-          setStatus('Align the barcode inside the box');
+          setStatus(AUDIT_MODE ? 'Scan each Chromebook. They are added automatically.' : 'Align the barcode inside the box');
         })
         .catch(function (err) {
           setStatus(describeCameraError(err), 'err');
@@ -142,6 +262,43 @@
     }
 
     startBtn.addEventListener('click', startCamera);
+
+    /* ---------------- set up the page for the chosen mode ---------------- */
+    if (AUDIT_MODE) {
+      document.body.classList.add('audit');
+      document.getElementById('title').textContent = auditName ? ('Audit: ' + auditName) : 'Cart Audit';
+      document.getElementById('hint').textContent = 'Scan every Chromebook, then tap Done. Your list is checked against Google Admin in the app.';
+
+      // codes handed over by the app, plus anything saved if this page was reloaded
+      var incoming = String(params.get('codes') || '').split(',');
+      try {
+        var saved = JSON.parse(sessionStorage.getItem(STORE_KEY) || '[]');
+        if (Array.isArray(saved)) incoming = incoming.concat(saved);
+      } catch (e) {}
+      var seen = {};
+      incoming.forEach(function (c) {
+        c = cleanCode(c);
+        if (CODE_PATTERN.test(c) && !seen[c.toUpperCase()] && codes.length < MAX_CODES) {
+          seen[c.toUpperCase()] = true;
+          codes.push(c);
+        }
+      });
+      saveCodes();
+      renderList();
+
+      document.getElementById('cancelLink').textContent = 'Back';
+      document.getElementById('cancelLink').href = auditReturnUrl(false);   // back to the app, list kept, not finished
+      document.getElementById('doneBtn').addEventListener('click', function () {
+        if (codes.length === 0) return;
+        if (scanner) { try { scanner.stop().catch(function () {}); } catch (e) {} }
+        try { sessionStorage.removeItem(STORE_KEY); } catch (e) {}
+        window.location.href = auditReturnUrl(true);
+      });
+      // keep the Back link's list current
+      setInterval(function () { document.getElementById('cancelLink').href = auditReturnUrl(false); }, 800);
+    } else {
+      document.getElementById('cancelLink').href = APP_URL;
+    }
 
     window.addEventListener('load', startCamera);
   </script>
