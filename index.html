@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Scan Chromebook Barcode</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; background: #0f172a; color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .shell { max-width: 520px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; padding: 16px; gap: 14px; }
+    .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .top h1 { font-size: 18px; font-weight: 700; }
+    .cancel { color: #fff; text-decoration: none; background: #1e293b; border: 1px solid #475569;
+      padding: 8px 16px; border-radius: 999px; font-size: 14px; font-weight: 600; }
+    #reader { width: 100%; min-height: 260px; background: #000; border-radius: 14px; overflow: hidden;
+      border: 3px solid #475569; transition: border-color .15s; }
+    #reader.detected { border-color: #22c55e; }
+    #reader video { object-fit: cover; }
+    .status { text-align: center; font-size: 15px; font-weight: 600; padding: 10px 14px; border-radius: 12px; background: #1e293b; }
+    .status.ok { background: #166534; color: #dcfce7; }
+    .status.err { background: #991b1b; color: #fee2e2; }
+    .start-btn { display: none; width: 100%; padding: 14px; border: 0; border-radius: 12px;
+      background: #005dab; color: #fff; font-size: 16px; font-weight: 700; cursor: pointer; }
+    .manual { background: #1e293b; border-radius: 14px; padding: 14px; }
+    .manual label { display: block; font-size: 13px; color: #cbd5e1; margin-bottom: 8px; }
+    .manual .row { display: flex; gap: 8px; }
+    .manual input { flex: 1; min-width: 0; padding: 12px; border-radius: 10px; border: 1px solid #475569;
+      background: #0f172a; color: #fff; font-size: 16px; }
+    .manual button { padding: 12px 18px; border: 0; border-radius: 10px; background: #005dab; color: #fff;
+      font-size: 16px; font-weight: 700; cursor: pointer; }
+    .hint { font-size: 12px; color: #94a3b8; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="top">
+      <h1>Scan Chromebook Barcode</h1>
+      <a id="cancelLink" class="cancel" href="#">Cancel</a>
+    </div>
+
+    <div id="reader"></div>
+    <div id="status" class="status">Starting camera...</div>
+    <button id="startBtn" class="start-btn" type="button">Tap to start camera</button>
+
+    <div class="manual">
+      <label for="manualInput">Camera not working? Type the Asset Tag or Serial Number instead:</label>
+      <div class="row">
+        <input id="manualInput" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="64">
+        <button id="manualBtn" type="button">Go</button>
+      </div>
+    </div>
+
+    <p class="hint">Hold the barcode inside the box. When it is read, you will be taken back to the lookup automatically.</p>
+  </div>
+
+  <script src="html5-qrcode.min.js"></script>
+  <script>
+    /* ============ SETTINGS: the ONLY thing you should ever need to edit ============ */
+    // The app this scanner sends people back to (your Apps Script web app /exec URL).
+    var APP_URL = 'https://script.google.com/a/macros/joshuaisd.org/s/AKfycbzKw7ch2yRaZVCie_ygjP1J0f33XJajZ0ErWTfWfJ_B85fwM06JT3Xa2QBwiGIPPxUy/exec';
+    /* ================================================================================ */
+
+    // Same rule the app applies on its side: letters, numbers, dot, underscore, dash.
+    var CODE_PATTERN = /^[A-Za-z0-9._\-]{3,64}$/;
+
+    var statusEl = document.getElementById('status');
+    var readerEl = document.getElementById('reader');
+    var startBtn = document.getElementById('startBtn');
+    var scanner = null;
+    var finished = false;
+
+    document.getElementById('cancelLink').href = APP_URL;
+
+    function setStatus(text, kind) {
+      statusEl.textContent = text;
+      statusEl.className = 'status' + (kind ? ' ' + kind : '');
+    }
+
+    // The ONLY place this page ever navigates: back to APP_URL with a validated code.
+    function sendToApp(rawCode) {
+      var code = String(rawCode || '').replace(/[\r\n\t]+/g, '').trim();
+      if (!CODE_PATTERN.test(code)) {
+        setStatus('That code was not recognized (' + code.substring(0, 30) + '). Try again.', 'err');
+        finished = false;
+        return false;
+      }
+      window.location.href = APP_URL + '?q=' + encodeURIComponent(code);
+      return true;
+    }
+
+    function onDetected(decodedText) {
+      if (finished) return;
+      finished = true;
+      var cleaned = String(decodedText || '').replace(/[\r\n\t]+/g, '').trim();
+      readerEl.className = 'detected';
+      setStatus('Detected: ' + cleaned, 'ok');
+      if (scanner) {
+        try { scanner.stop().catch(function () {}); } catch (e) {}
+      }
+      setTimeout(function () { sendToApp(cleaned); }, 150);
+    }
+
+    function describeCameraError(err) {
+      var name = (err && err.name) ? err.name : '';
+      var msg = (err && err.message) ? err.message : String(err || '');
+      if (name === 'NotAllowedError' || /permission|denied/i.test(msg)) {
+        return 'Camera permission was denied. In Safari, tap "aA" in the address bar > Website Settings > Camera > Allow, then reload.';
+      }
+      if (name === 'NotFoundError' || /no camera|not found/i.test(msg)) {
+        return 'No camera was found on this device.';
+      }
+      if (name === 'NotReadableError') {
+        return 'The camera is in use by another app. Close other apps using the camera and try again.';
+      }
+      return 'Camera could not start: ' + (name ? name + ' - ' : '') + msg;
+    }
+
+    function startCamera() {
+      if (typeof Html5Qrcode === 'undefined') {
+        setStatus('Scanner library did not load. Check your connection, or use the typed entry below.', 'err');
+        return;
+      }
+      startBtn.style.display = 'none';
+      setStatus('Starting camera...');
+
+      scanner = new Html5Qrcode('reader', { verbose: false });
+
+      var cfg = {
+        fps: 15,
+        qrbox: function (viewW, viewH) {
+          return { width: Math.floor(viewW * 0.88), height: Math.floor(Math.min(viewH * 0.4, 170)) };
+        },
+        formatsToSupport: [
+          Html5QrcodeSupportedFormats.CODE_128,
+          Html5QrcodeSupportedFormats.CODE_39,
+          Html5QrcodeSupportedFormats.CODE_93,
+          Html5QrcodeSupportedFormats.ITF,
+          Html5QrcodeSupportedFormats.EAN_13,
+          Html5QrcodeSupportedFormats.UPC_A,
+          Html5QrcodeSupportedFormats.QR_CODE
+        ],
+        experimentalFeatures: { useBarCodeDetectorIfSupported: true }
+      };
+
+      scanner.start({ facingMode: 'environment' }, cfg, onDetected, function () {})
+        .then(function () {
+          setStatus('Align the barcode inside the box');
+        })
+        .catch(function (err) {
+          setStatus(describeCameraError(err), 'err');
+          startBtn.textContent = 'Tap to try the camera again';
+          startBtn.style.display = 'block';
+        });
+    }
+
+    startBtn.addEventListener('click', startCamera);
+
+    document.getElementById('manualBtn').addEventListener('click', function () {
+      sendToApp(document.getElementById('manualInput').value);
+    });
+    document.getElementById('manualInput').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        sendToApp(this.value);
+      }
+    });
+
+    window.addEventListener('load', startCamera);
+  </script>
+</body>
+</html>
